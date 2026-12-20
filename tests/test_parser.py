@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from muni_parser import (
@@ -19,7 +21,14 @@ from muni_parser import (
     parse,
     vision,
 )
-from muni_parser.parser import _DetectedTrain, _group_trains, build_stations
+from muni_parser.parser import (
+    _DetectedTrain,
+    _group_trains,
+    build_stations,
+    duboce_portal_side,
+)
+
+PORTAL_SAMPLES = Path(__file__).resolve().parent.parent / "portal-samples"
 
 BG = (128, 128, 128)
 CYAN = (0, 255, 255)
@@ -108,8 +117,26 @@ def _build_synthetic_board() -> Image.Image:
             canvas[y_top + 12 : y_top + 19, x : x + 22] = NAVY
             canvas[y_bot - 19 : y_bot - 12, x : x + 22] = NAVY
 
+    # Stacked Duboce portal tracks (upper exit & lower entrance, horiz + diag)
+    canvas[y_top - 67 : y_top - 61, 523:572] = CYAN
+    canvas[y_top - 43 : y_top - 37, 523:558] = CYAN
+    for y in range(y_top - 64, y_top):
+        x_u = round(0.573 * y + 371.4)
+        canvas[y, x_u - 4 : x_u + 5] = CYAN
+    for y in range(y_top - 40, y_bot):
+        x_l = round(0.573 * y + 343.1)
+        canvas[y, x_l - 4 : x_l + 5] = CYAN
+
     # Unbordered orange track segment (must be rejected as a non-train)
     canvas[430:458, 1085:1105] = ORANGE
+
+    # Duboce portal trains: J exiting on upper track (westbound),
+    # ** unidentified 2-car entering on lower track (eastbound)
+    _draw_train(canvas, 540, y_top - 69, direction=-1)
+    _draw_ident(canvas, templates, "J", 548, y_top - 102)
+
+    _draw_train(canvas, 524, y_top - 45, w=13, h=10, direction=None)
+    _draw_ident(canvas, templates, "**", 522, y_top - 104)
 
     # 1. Market westbound (top): NN at EM (with arrow), K at WE
     _draw_train(canvas, 1152, y_top - 5, direction=-1)
@@ -168,8 +195,8 @@ def test_parse_synthetic_board_and_sources(tmp_path, monkeypatch):
         "central-northbound",
         "central-southbound",
     ]
-    assert [t.ident for t in board.trains["market-westbound"]] == ["NN", "K"]
-    assert [t.ident for t in board.trains["market-eastbound"]] == ["M", "XX"]
+    assert [t.ident for t in board.trains["market-westbound"]] == ["NN", "J", "K"]
+    assert [t.ident for t in board.trains["market-eastbound"]] == ["M", "**", "XX"]
     assert [t.nearest_label for t in board.trains["central-northbound"]] == [
         "YBL",
         "CTL",
@@ -180,18 +207,33 @@ def test_parse_synthetic_board_and_sources(tmp_path, monkeypatch):
     ]
 
     # Arrows, car counts, in_service flag, and progress ordering
-    nn, k = board.trains["market-westbound"]
+    nn, j_portal, k = board.trains["market-westbound"]
     assert nn.length == 2
     assert nn.has_arrows is True
+    assert j_portal.track == "duboce_portal"
     assert k.has_arrows is False
-    assert nn.progress_along_track < k.progress_along_track
+    assert (
+        nn.progress_along_track < j_portal.progress_along_track < k.progress_along_track
+    )
 
-    m, xx = board.trains["market-eastbound"]
+    m, unid_portal, xx = board.trains["market-eastbound"]
     assert m.has_arrows is True
+    assert unid_portal.track == "duboce_portal"
+    assert unid_portal.length == 2
+    assert unid_portal.direction == 1
     assert xx.in_service is False
-    assert m.progress_along_track < xx.progress_along_track
+    assert (
+        m.progress_along_track
+        < unid_portal.progress_along_track
+        < xx.progress_along_track
+    )
 
-    # Station groupings (including separated TT/CT and exiting past YBR)
+    # Station groupings (duboce_portal renamed from n_portal, TT/CT separated)
+    assert "n_portal" not in board.stations
+    assert [(e.ident, e.status) for e in board.stations["duboce_portal"]] == [
+        ("**", None),
+        ("J", None),
+    ]
     assert [e.ident for e in board.stations["CT"]] == ["TT"]
     assert board.stations["TT"] == []
     assert [e.ident for e in board.stations["US"]] == ["TT"]
@@ -213,17 +255,19 @@ def test_parse_synthetic_board_and_sources(tmp_path, monkeypatch):
 
 
 def test_group_trains_handles_middle_and_portal():
-    def make(x, track, direction):
+    def make(x, track, direction, portal_side=None):
         t = _DetectedTrain(x - 8, 403, x + 8, 413, None)
         t.ident = "N"
         t.track = track
         t.direction = direction
+        t.portal_side = portal_side
         return t
 
     trains = [
         make(200, "top", -1),
         make(900, "top", -1),
-        make(570, "duboce_portal", -1),
+        make(570, "duboce_portal", None, portal_side="upper"),
+        make(582, "duboce_portal", None, portal_side="lower"),
         make(1250, "middle", -1),
         make(1200, "middle", 1),
         make(300, "bottom", 1),
@@ -234,9 +278,89 @@ def test_group_trains_handles_middle_and_portal():
     ]
     grouped = _group_trains(trains, gap_x=1471)
     assert [t.x_center for t in grouped["market-westbound"]] == [1250, 900, 570, 200]
-    assert [t.x_center for t in grouped["market-eastbound"]] == [300, 1200]
+    assert [t.x_center for t in grouped["market-eastbound"]] == [300, 582, 1200]
     assert [t.x_center for t in grouped["central-northbound"]] == [1785, 1545]
     assert [t.x_center for t in grouped["central-southbound"]] == [1700, 1835]
+
+
+def test_duboce_portal_diagonal_classification():
+    portal = vision.DubocePortal(
+        x_lo=489,
+        x_hi=648,
+        y_mid_horiz=355.5,
+        slope=0.573,
+        b_lower=343.1,
+        b_upper=371.4,
+    )
+
+    def make_box(cx, cy, w=16, h=10):
+        return _DetectedTrain(
+            round(cx - w / 2),
+            round(cy - h / 2),
+            round(cx + w / 2),
+            round(cy + h / 2),
+            None,
+        )
+
+    assert duboce_portal_side(make_box(548, 344), 407.5, 468.5, portal) == "upper"
+    assert (
+        duboce_portal_side(make_box(594, 389, 15, 17), 407.5, 468.5, portal) == "upper"
+    )
+    assert duboce_portal_side(make_box(537, 368), 407.5, 468.5, portal) == "lower"
+    assert (
+        duboce_portal_side(make_box(566, 389, 15, 17), 407.5, 468.5, portal) == "lower"
+    )
+    assert (
+        duboce_portal_side(make_box(577, 408, 15, 17), 407.5, 468.5, portal) == "lower"
+    )
+    assert (
+        duboce_portal_side(make_box(582, 417, 15, 17), 407.5, 468.5, portal) == "lower"
+    )
+    assert (
+        duboce_portal_side(make_box(572, 407.5, 17, 10), 407.5, 468.5, portal) is None
+    )
+    assert (
+        duboce_portal_side(make_box(1248, 438.5, 17, 10), 407.5, 468.5, portal) is None
+    )
+
+
+@pytest.mark.skipif(
+    not PORTAL_SAMPLES.is_dir(),
+    reason="local portal-samples fixtures not present",
+)
+@pytest.mark.parametrize(
+    ("filename", "expected_ident", "expected_section", "expected_dir"),
+    [
+        ("j-entering-duboce-bottom-track.jpg", "J", "market-eastbound", 1),
+        ("j-exiting-duboce-top-track.jpg", "J", "market-westbound", -1),
+        ("n-entering-bottom-track.jpg", "NN", "market-eastbound", 1),
+        ("n-entering-bottom-track-2.jpg", "NN", "market-eastbound", 1),
+        ("n-exiting-duboce-top-track.jpg", "NN", "market-westbound", -1),
+        ("unidentified-entering-bottom-track.jpg", "**", "market-eastbound", 1),
+    ],
+)
+def test_portal_samples(filename, expected_ident, expected_section, expected_dir):
+    board = parse(PORTAL_SAMPLES / filename)
+    portal_station = board.stations["duboce_portal"]
+    assert len(portal_station) == 1
+    assert portal_station[0].ident == expected_ident
+    assert portal_station[0].track == "duboce_portal"
+    assert portal_station[0].status is None
+
+    other_section = (
+        "market-westbound"
+        if expected_section == "market-eastbound"
+        else "market-eastbound"
+    )
+    in_expected = [
+        t for t in board.trains[expected_section] if t.track == "duboce_portal"
+    ]
+    in_other = [t for t in board.trains[other_section] if t.track == "duboce_portal"]
+    assert len(in_expected) == 1
+    assert in_other == []
+    assert in_expected[0].ident == expected_ident
+    assert in_expected[0].length == len(expected_ident)
+    assert in_expected[0].direction == expected_dir
 
 
 def test_central_subway_yb_vs_portal_zones():

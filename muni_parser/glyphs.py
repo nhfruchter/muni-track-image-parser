@@ -1,7 +1,7 @@
 """Bitmap glyph segmentation and template matching.
 
 The board uses a fixed bitmap font, so glyphs are recognized by IoU against
-pre-built bitmap templates stored in templates.json.
+bitmap templates stored in templates.json.
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ import numpy as np
 
 TEMPLATES_PATH = Path(__file__).resolve().parent / "templates.json"
 
-# white ident glyphs
-IDENT_GLYPH = {"w": (2, 10), "h": (6, 24), "n": 8}
+# white ident glyphs (letters ~7x10 and unidentified-train '*' glyphs ~4x4)
+IDENT_GLYPH = {"w": (2, 10), "h": (4, 24), "n": 7}
 
 
 def rows_to_bitmap(rows):
@@ -200,7 +200,7 @@ def group_stacks(comps):
     stacks = []
     for c in sorted(comps, key=lambda c: (c.y0, c.cx)):
         for s in stacks:
-            if abs(c.cx - s.cx) <= 5 and -2 <= (c.y0 - s.y1) <= 5:
+            if abs(c.cx - s.cx) <= 5 and -2 <= (c.y0 - s.y1) <= 9:
                 s.comps.append(c)
                 s.cx = float(np.mean([k.cx for k in s.comps]))
                 s.y1 = max(s.y1, c.y1)

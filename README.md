@@ -52,12 +52,12 @@ payload = json.dumps(asdict(board), indent=2)
 Returns a frozen `Board` dataclass:
 
 - `board.trains: dict[str, list[Train]]` — trains grouped by track section (each ordered in its direction of travel):
-  - `"market-westbound"`: Market St subway top track (Embarcadero → West Portal)
-  - `"market-eastbound"`: Market St subway bottom track (West Portal → Embarcadero)
+  - `"market-westbound"`: Market St subway top track (Embarcadero → West Portal), including the upper Duboce portal exit track
+  - `"market-eastbound"`: Market St subway bottom track (West Portal → Embarcadero), including the lower Duboce portal entrance track
   - `"central-northbound"`: Central Subway top track (4th/Bryant → Chinatown)
   - `"central-southbound"`: Central Subway bottom track (Chinatown → 4th/Bryant)
 - `board.stations: dict[str, list[StationTrain]]` — trains grouped by 2-letter station code (`"WE"`, `"FH"`, ..., `"BP"`) plus four location-based zones:
-  - `"n_portal"`: Duboce portal ramp
+  - `"duboce_portal"`: Duboce portal tracks (upper exit and lower entrance, horizontal and diagonal)
   - `"storage"`: middle/storage tracks 
   - `"entering"`: trains entering service from storage or portals
   - `"exiting"`: trains exiting the subway past the final station
@@ -67,7 +67,7 @@ Each `Train` has:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `ident` | `str` | Route/car identifier read from the board (e.g. `"NN"`, `"J"`, `"XX"`) |
+| `ident` | `str` | Route/car identifier read from the board (e.g. `"NN"`, `"J"`, `"XX"`, `"**"`) |
 | `length` | `int` | Number of cars (`len(ident)`) |
 | `in_service` | `bool` | `False` for out-of-service (`X` / `XX`) trains |
 | `track` | `str \| None` | `"top"`, `"bottom"`, `"middle"`, or `"duboce_portal"` |

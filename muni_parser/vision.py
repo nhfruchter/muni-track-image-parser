@@ -116,3 +116,88 @@ def section_spans(cyan, y_top, y_bot, min_gap=30):
         "right": (max(0, right_x0 - 5), min(w - 1, right_x1 + 5)),
     }
     return spans, gap_x
+
+
+@dataclass(frozen=True)
+class DubocePortal:
+    """Geometry of the two stacked Duboce portal tracks (horizontal + diagonal).
+
+    The upper track exits westbound from the top main rail; the lower track
+    enters eastbound, descending diagonally across the top rail to join the
+    bottom main rail.
+    """
+
+    x_lo: int
+    x_hi: int
+    y_mid_horiz: float
+    slope: float
+    b_lower: float
+    b_upper: float
+
+    def lower_x(self, y: float) -> float:
+        return self.slope * y + self.b_lower
+
+    def upper_x(self, y: float) -> float:
+        return self.slope * y + self.b_upper
+
+    def mid_x(self, y: float) -> float:
+        return (self.lower_x(y) + self.upper_x(y)) / 2.0
+
+
+def duboce_portal_geometry(
+    cyan, y_top: float, main_span: tuple[int, int]
+) -> DubocePortal | None:
+    """Measure the two parallel Duboce portal diagonals from the cyan mask."""
+    span_w = main_span[1] - main_span[0]
+    x_lo = int(main_span[0] + 0.34 * span_w)
+    x_hi = int(main_span[0] + 0.45 * span_w)
+    lower_pts: list[tuple[int, float]] = []
+    upper_pts: list[tuple[int, float]] = []
+    single_pts: list[tuple[int, float]] = []
+    y_start = max(0, round(y_top) - 34)
+    y_end = max(0, round(y_top) - 8)
+    for y in range(y_start, y_end):
+        xs = np.nonzero(cyan[y, x_lo:x_hi])[0] + x_lo
+        if len(xs) == 0:
+            continue
+        runs = np.split(xs, np.where(np.diff(xs) > 2)[0] + 1)
+        centers = [float(r.mean()) for r in runs if 3 <= len(r) <= 14]
+        if len(centers) == 2 and 20 <= centers[1] - centers[0] <= 40:
+            lower_pts.append((y, centers[0]))
+            upper_pts.append((y, centers[1]))
+        elif len(centers) == 1:
+            single_pts.append((y, centers[0]))
+
+    if len(lower_pts) >= 2:
+        ly = np.array([p[0] for p in lower_pts], dtype=float)
+        lx = np.array([p[1] for p in lower_pts], dtype=float)
+        uy = np.array([p[0] for p in upper_pts], dtype=float)
+        ux = np.array([p[1] for p in upper_pts], dtype=float)
+        m_l = float(np.polyfit(ly, lx, 1)[0])
+        m_u = float(np.polyfit(uy, ux, 1)[0])
+        slope = (m_l + m_u) / 2.0
+        b_lower = float(np.median(lx - slope * ly))
+        b_upper = float(np.median(ux - slope * uy))
+    elif len(single_pts) >= 2:
+        sy = np.array([p[0] for p in single_pts], dtype=float)
+        sx = np.array([p[1] for p in single_pts], dtype=float)
+        slope = float(np.polyfit(sy, sx, 1)[0])
+        b = float(np.median(sx - slope * sy))
+        # Distinguish whether the visible diagonal is lower or upper by
+        # checking its x-position relative to the portal search window.
+        mid_window = (x_lo + x_hi) / 2.0
+        if float(sx.mean()) > mid_window:
+            b_upper, b_lower = b, b - 28.5
+        else:
+            b_lower, b_upper = b, b + 28.5
+    else:
+        return None
+
+    return DubocePortal(
+        x_lo=x_lo,
+        x_hi=x_hi,
+        y_mid_horiz=y_top - 52.0,
+        slope=slope,
+        b_lower=b_lower,
+        b_upper=b_upper,
+    )

@@ -111,6 +111,7 @@ class _DetectedTrain:
     nearest_label: str | None = None
     nearest_label_cx: float | None = None
     section_span: tuple[int, int] | None = field(default=None, repr=False)
+    portal_side: str | None = field(default=None, repr=False)
 
     @property
     def cx(self) -> float:
@@ -229,7 +230,46 @@ def find_trains(orange, img):
     return trains
 
 
-def classify_track(t, y_top, y_bot, gap_x=GAP_X):
+def duboce_portal_side(
+    t: _DetectedTrain,
+    y_top: float,
+    y_bot: float,
+    portal: vision.DubocePortal | None,
+) -> str | None:
+    """Return 'upper' (exit / market-westbound) or 'lower' (entrance /
+    market-eastbound) when a train sits on either Duboce portal track
+    (horizontal or diagonal), else None."""
+    if portal is None:
+        return None
+    x_lower = portal.lower_x(t.cy)
+    x_upper = portal.upper_x(t.cy)
+    # Above the top main rail: both horizontal berths and both diagonal ramps.
+    if t.cy < y_top - 7 and portal.x_lo <= t.cx <= portal.x_hi:
+        if t.cy < portal.y_mid_horiz:
+            return "upper"
+        return "upper" if t.cx > portal.mid_x(t.cy) else "lower"
+    # Diagonal train crossing the top main rail on either Duboce ramp.
+    is_diagonal = (t.y1 - t.y0 + 1) > 14
+    if is_diagonal and abs(t.cy - y_top) <= 7:
+        if abs(t.cx - x_lower) <= 15:
+            return "lower"
+        if abs(t.cx - x_upper) <= 15:
+            return "upper"
+    # Lower portal diagonal continuing between the top and bottom main rails.
+    if y_top + 7 < t.cy < y_bot - 7 and abs(t.cx - x_lower) <= 15:
+        return "lower"
+    return None
+
+
+def classify_track(
+    t: _DetectedTrain,
+    y_top: float,
+    y_bot: float,
+    gap_x: int = GAP_X,
+    portal_side: str | None = None,
+) -> str:
+    if portal_side is not None:
+        return "duboce_portal"
     if abs(t.cy - y_top) <= 7:
         return "top"
     if abs(t.cy - y_bot) <= 7:
@@ -378,7 +418,8 @@ def read_station_labels(dark_comps, img, templates, y_top, y_bot):
 
 def nearest_label(t, labels):
     """Returns (code, label_x) of the train's station label."""
-    side = labels["below"] if t.track == "bottom" else labels["above"]
+    use_below = t.track == "bottom" or t.portal_side == "lower"
+    side = labels["below"] if use_below else labels["above"]
     best, best_cost = (None, None), None
     for code, cx in side:
         dx = cx - t.cx
@@ -402,13 +443,13 @@ def build_stations(trains, labels, platforms) -> dict[str, list[StationTrain]]:
     """Group trains by station. Paired track labels (WEL/WER) collapse to a
     two-letter station key; trains there carry a status: at (overlapping the
     navy platform box), approaching, or departing. Location-based pseudo
-    stations (n_portal, storage, entering, exiting) have status=None."""
+    stations (duboce_portal, storage, entering, exiting) have status=None."""
     above = dict(labels["above"])
     below = dict(labels["below"])
     stations: dict[str, list[StationTrain]] = {}
     for code, _ in sorted(labels["above"] + labels["below"], key=lambda lc: lc[1]):
         stations.setdefault(code[:2], [])
-    for key in ("n_portal", "storage", "entering", "exiting"):
+    for key in ("duboce_portal", "storage", "entering", "exiting"):
         stations[key] = []
 
     def in_zone(band, lo_code, hi_code, x):
@@ -423,7 +464,7 @@ def build_stations(trains, labels, platforms) -> dict[str, list[StationTrain]]:
 
     for t in trains:
         if t.track == "duboce_portal":
-            stations["n_portal"].append(StationTrain(t.ident, t.track, t.x_center))
+            stations["duboce_portal"].append(StationTrain(t.ident, t.track, t.x_center))
         elif t.track == "middle":
             stations["entering" if t.has_arrows else "storage"].append(
                 StationTrain(t.ident, t.track, t.x_center)
@@ -492,11 +533,23 @@ def _group_trains(trains: list[_DetectedTrain], gap_x: int) -> dict[str, list[Tr
         "central-southbound": [],
     }
     for t in trains:
-        is_bottom = t.track == "bottom" or (t.track != "top" and t.direction == 1)
         if t.cx < gap_x:
-            key = "market-eastbound" if is_bottom else "market-westbound"
+            if t.track == "duboce_portal":
+                is_eastbound = (
+                    t.portal_side == "lower"
+                    if t.portal_side is not None
+                    else t.direction == 1
+                )
+            else:
+                is_eastbound = t.track == "bottom" or (
+                    t.track != "top" and t.direction == 1
+                )
+            key = "market-eastbound" if is_eastbound else "market-westbound"
         else:
-            key = "central-southbound" if is_bottom else "central-northbound"
+            is_southbound = t.track == "bottom" or (
+                t.track != "top" and t.direction == 1
+            )
+            key = "central-southbound" if is_southbound else "central-northbound"
         groups[key].append(t)
 
     # Order each section in its direction of travel: top tracks run
@@ -518,20 +571,20 @@ def parse(source: str | os.PathLike[str] | BinaryIO | TextIO) -> Board:
     templates = glyphs.load_templates()
     y_top, y_bot = vision.track_rows(m["cyan"])
     sections, gap_x = vision.section_spans(m["cyan"], y_top, y_bot)
+    portal = vision.duboce_portal_geometry(m["cyan"], y_top, sections["main"])
 
     trains = find_trains(m["orange"], img)
     for t in trains:
         t.section_span = sections["main" if t.cx < gap_x else "right"]
-        t.track = classify_track(t, y_top, y_bot, gap_x)
+        t.portal_side = duboce_portal_side(t, y_top, y_bot, portal)
+        t.track = classify_track(t, y_top, y_bot, gap_x, t.portal_side)
         t.direction = detect_nose(t, width)
-        if (
-            t.direction is None
-            and t.x0 > 0
-            and t.x1 < width - 1
-            and t.track in ("top", "bottom")
-        ):
-            # default running direction; nose may be hidden by JPEG noise
-            t.direction = -1 if t.track == "top" else 1
+        if t.direction is None and t.x0 > 0 and t.x1 < width - 1:
+            if t.track in ("top", "bottom"):
+                # default running direction; nose may be hidden by JPEG noise
+                t.direction = -1 if t.track == "top" else 1
+            elif t.portal_side is not None and (t.y1 - t.y0) <= 14:
+                t.direction = -1 if t.portal_side == "upper" else 1
 
     stacks = glyphs.group_stacks(
         glyphs.glyph_components(vision.components(m["white"]), glyphs.IDENT_GLYPH)
