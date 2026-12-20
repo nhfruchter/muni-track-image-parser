@@ -1,6 +1,6 @@
 # muni-parser
 
-This is a Python module that serves as a computer vision parser for the SFMTA's Muni Metro subway [track snapshot](#notes).
+This is a Python module that serves as a computer vision parser for the SFMTA's Muni Metro subway [track snapshot](#purpose).
 
 Images are parsed using color segmentation and bitmap template matching (no ML). You can parse an image to extract lots of salient features, including:
 
@@ -10,7 +10,7 @@ Images are parsed using color segmentation and bitmap template matching (no ML).
 * station groupings
 * the image's timestamp 
 
-## Purpose {#notes}
+## Purpose
 
 Muni is San Francisco's public transit agency. It runs trains, including two main subway segments (the Market St and Central subways). 
 
@@ -39,7 +39,7 @@ Install with `pip install`, or just directly import the module after cloning the
 
 ## Usage
 
-First, [obtain a snapshot image](#notes) from the site. Then:
+First, [obtain a snapshot image](#purpose) from the site. Then:
 
 ```python
 from dataclasses import asdict
