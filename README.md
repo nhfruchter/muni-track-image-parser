@@ -1,6 +1,6 @@
 # muni-parser
 
-This is a Python module that serves as a computer vision parser for the SFMTA's Muni Metro subway track snapshot.
+This is a Python module that serves as a computer vision parser for the SFMTA's Muni Metro subway [track snapshot](#notes).
 
 Images are parsed using color segmentation and bitmap template matching (no ML). You can parse an image to extract lots of salient features, including:
 
@@ -10,10 +10,28 @@ Images are parsed using color segmentation and bitmap template matching (no ML).
 * station groupings
 * the image's timestamp 
 
+## Purpose {#notes}
+
+Muni is San Francisco's public transit agency. It runs trains, including two main subway segments (the Market St and Central subways). 
+
+All major transit and mapping apps provide Muni train times , but the agency helpfully provides screenshots from the subway's control system which manages and drives the trains in the subway. These screenshots provide more accurate info than the general public data feed. For example, you can see why all the trains are stuck 1 minute away (train traffic jam?), or you can see unscheduled S Shuttle trains. Neither of these show up on the standard data feed.
+
+### Getting data
+
+Live board snapshots are provided by SFMTA at [sfmunicentral.com](http://sfmunicentral.com/), and are ©SFMTA. As stated on that website, these snapshots were initially created for internal agency use and are being provided to the public on an as-is basis. This is a very nice thing for them to do, so please be kind to their website. 
+
+If you want to build an application with public transit data from SFMTA/Muni, I recommend doing so with [511 Open Data](https://511.org/open-data). They provide both GTFS and GTFS-Realtime data.
+
+## License and Acknowledgments
+
+This module is made available under the MIT License. 
+
+This project is unaffiliated with SFMTA and is not endorsed by SFMTA or the City and County of San Francisco. The repository does not include or redistribute any data from SFMTA, including copies of any images.
+
 ## Requirements
 
 - Python 3.9+
-- [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) (`tesseract` available on `PATH`)
+- [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) 
 
 ## Installation
 
@@ -21,7 +39,7 @@ Install with `pip install`, or just directly import the module after cloning the
 
 ## Usage
 
-First, obtain a snapshot image from the site. Then:
+First, [obtain a snapshot image](#notes) from the site. Then:
 
 ```python
 from dataclasses import asdict
@@ -92,11 +110,3 @@ The snapshot has a fixed palette and bitmap font. From what the agency says publ
 3. White stacked glyphs and dark station codes are segmented and matched using a [similarity measure](https://en.wikipedia.org/wiki/Jaccard_index) against bitmap templates stored in `muni_parser/templates.json`.
 4. Movement authority triangles are detected from dark areas along the track band ahead of each train's nose.
 5. The board timestamp in the bottom-right corner is read via Tesseract (`--psm 7`).
-
-## Notes
-
-Live board snapshots are provided as-is by SFMTA at [sfmunicentral.com](http://sfmunicentral.com/). This project is unaffiliated with SFMTA.
-
-## License
-
-MIT
